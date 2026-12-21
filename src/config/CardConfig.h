@@ -8,12 +8,13 @@
  * @brief Enum to uniquely identify each type of card available in the system
  */
 enum class CardType {
-    INSIGHT,      ///< PostHog insight visualization card
-    FRIEND,       ///< Walking animation/encouragement card
-    HELLO_WORLD,  ///< Simple hello world card
-    FLAPPY_HOG,   ///< Flappy Hog game card
-    QUESTION,     ///< Question trivia card
-    PADDLE        ///< Paddle game card
+    INSIGHT,         ///< PostHog insight visualization card
+    FRIEND,          ///< Walking animation/encouragement card
+    HELLO_WORLD,     ///< Simple hello world card
+    FLAPPY_HOG,      ///< Flappy Hog game card
+    QUESTION,        ///< Question trivia card
+    PADDLE,          ///< Paddle game card
+    CLAUDE_SESSION   ///< Live status of a Claude Code session (driven by hook HTTP pushes)
     // New card types can be added here
 };
 
@@ -85,6 +86,7 @@ inline String cardTypeToString(CardType type) {
         case CardType::FLAPPY_HOG: return "FLAPPY_HOG";
         case CardType::QUESTION: return "QUESTION";
         case CardType::PADDLE: return "PADDLE";
+        case CardType::CLAUDE_SESSION: return "CLAUDE_SESSION";
         default: return "UNKNOWN";
     }
 }
@@ -101,5 +103,6 @@ inline CardType stringToCardType(const String& str) {
     if (str == "FLAPPY_HOG") return CardType::FLAPPY_HOG;
     if (str == "QUESTION") return CardType::QUESTION;
     if (str == "PADDLE") return CardType::PADDLE;
+    if (str == "CLAUDE_SESSION") return CardType::CLAUDE_SESSION;
     return CardType::INSIGHT; // Default fallback
 }

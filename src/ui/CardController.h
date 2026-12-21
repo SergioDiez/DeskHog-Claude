@@ -19,6 +19,7 @@
 #include "config/CardConfig.h"
 #include "UICallback.h"
 #include "ui/QuestionCard.h"
+#include "ui/ClaudeSessionCard.h"
 
 /**
  * @class CardController
@@ -226,4 +227,34 @@ private:
      * @param newConfigs New card configuration from storage
      */
     void reconcileCards(const std::vector<CardConfig>& newConfigs);
-}; 
+
+    /**
+     * @brief Handle a CLAUDE_EVENT_RECEIVED event: spawn an ephemeral card if
+     * this is the first event for an unseen label, remove the card on
+     * hook=SessionEnd. Ephemeral cards live outside NVS so they vanish on
+     * reboot (and that's the right behavior — sessions are transient).
+     */
+    void handleClaudeEvent(const Event& event);
+
+    /**
+     * @brief Find any existing Claude session card with this label across both
+     * the pinned (NVS-backed) and ephemeral sets.
+     */
+    ClaudeSessionCard* findClaudeCard(const String& label);
+
+    /**
+     * @brief Dispatched-to-LVGL-task helpers for ephemeral card lifecycle.
+     * `ensureEphemeralClaudeCard` find-or-creates the card AND ingests the
+     * triggering JSON in the same LVGL callback, so a freshly-spawned card
+     * doesn't miss the event that spawned it.
+     */
+    void ensureEphemeralClaudeCard(const String& label, const String& jsonData);
+    void removeEphemeralClaudeCard(const String& label);
+
+    /**
+     * @brief Ephemeral Claude cards live here, separately from `dynamicCards`,
+     * so portal-driven config reconciliation doesn't wipe them out when an
+     * unrelated card change lands.
+     */
+    std::vector<CardInstance> ephemeralClaudeCards;
+};

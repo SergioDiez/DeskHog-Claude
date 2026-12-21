@@ -25,7 +25,8 @@ enum class EventType {
     OTA_PROCESS_START,
     OTA_PROCESS_END,
     CARD_CONFIG_CHANGED,
-    CARD_TITLE_UPDATED
+    CARD_TITLE_UPDATED,
+    CLAUDE_EVENT_RECEIVED  ///< Claude Code session status update (label in insightId, payload JSON in jsonData)
 };
 
 /**

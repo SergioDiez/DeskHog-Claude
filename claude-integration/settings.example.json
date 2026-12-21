@@ -1,0 +1,54 @@
+{
+  "_comment": "Merge the contents of `hooks` into your existing ~/.claude/settings.json. Each entry runs deskhog-notify.sh whenever the matching hook fires; the script reads $DESKHOG_LABEL from the env to pick which card slot to update. The path below assumes you copied the script to ~/.claude/hooks/deskhog-notify.sh.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/deskhog-notify.sh" }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/deskhog-notify.sh" }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/deskhog-notify.sh" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/deskhog-notify.sh" }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/deskhog-notify.sh" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/deskhog-notify.sh" }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.claude/hooks/deskhog-notify.sh" }
+        ]
+      }
+    ]
+  }
+}

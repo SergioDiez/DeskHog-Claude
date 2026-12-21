@@ -247,6 +247,7 @@ void setup() {
     // Initialize NeoPixel controller
     neoPixelController = new NeoPixelController();
     neoPixelController->begin();
+    neoPixelController->attachEventQueue(*eventQueue);
     
     // Initialize config manager with event queue
     configManager = new ConfigManager(*eventQueue);

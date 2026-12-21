@@ -159,6 +159,18 @@ private:
     void handleSaveConfiguredCards(AsyncWebServerRequest *request);
 
     /**
+     * @brief Receive a Claude Code session lifecycle event over HTTP
+     *
+     * POST body is JSON of the form
+     *   {"label": "main", "status": "working", "hook": "PreToolUse",
+     *    "tool": "Bash", "session_id": "uuid"}
+     * `label` and `status` are required; everything else is optional.
+     * Publishes a CLAUDE_EVENT_RECEIVED event with the label as insightId
+     * and the raw body as jsonData.
+     */
+    void handleClaudeEvent(AsyncWebServerRequest *request);
+
+    /**
      * @brief Handle captive portal detection
      * Redirects to setup page for Android/Microsoft detection
      */

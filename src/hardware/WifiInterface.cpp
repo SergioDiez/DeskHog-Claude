@@ -1,5 +1,20 @@
 #include "WifiInterface.h"
 #include "ui/ProvisioningCard.h"
+#include <ESPmDNS.h>
+
+static const char* MDNS_HOSTNAME = "deskhog";
+static bool mdnsStarted = false;
+
+static void startMdnsIfNeeded() {
+    if (mdnsStarted) return;
+    if (MDNS.begin(MDNS_HOSTNAME)) {
+        MDNS.addService("http", "tcp", 80);
+        mdnsStarted = true;
+        Serial.printf("mDNS responder started: http://%s.local\n", MDNS_HOSTNAME);
+    } else {
+        Serial.println("mDNS: MDNS.begin() failed; deskhog.local will be unavailable");
+    }
+}
 
 WiFiInterface* WiFiInterface::_instance = nullptr;
 WiFiStateCallback WiFiInterface::_stateCallback = nullptr;
@@ -282,6 +297,7 @@ void WiFiInterface::onWiFiEvent(WiFiEvent_t event) {
         case ARDUINO_EVENT_WIFI_STA_GOT_IP:
             Serial.print("WiFi connected, IP address: ");
             Serial.println(WiFi.localIP());
+            startMdnsIfNeeded();
             if (_instance->_ui) {
                 _instance->_ui->updateConnectionStatus("Connected");
                 _instance->_ui->updateIPAddress(WiFi.localIP().toString());
