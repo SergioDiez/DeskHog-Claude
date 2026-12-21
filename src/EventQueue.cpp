@@ -1,8 +1,12 @@
 #include "EventQueue.h"
+#include <new>
 
 EventQueue::EventQueue(size_t queueSize) : isRunning(false), taskHandle(nullptr) {
     // Create the event queue
-    eventQueue = xQueueCreate(queueSize, sizeof(Event));
+    // The queue holds Event* (heap copies), never Event by value: Event owns
+    // Strings and a shared_ptr, which a FreeRTOS queue's byte-wise copy would
+    // leave dangling once the publisher's copy is destroyed.
+    eventQueue = xQueueCreate(queueSize, sizeof(Event*));
     
     // Create mutex for callback access
     callbackMutex = xSemaphoreCreateMutex();
@@ -14,6 +18,10 @@ EventQueue::~EventQueue() {
     
     // Clean up resources
     if (eventQueue) {
+        Event* pending = nullptr;
+        while (xQueueReceive(eventQueue, &pending, 0) == pdPASS) {
+            delete pending;
+        }
         vQueueDelete(eventQueue);
         eventQueue = nullptr;
     }
@@ -45,10 +53,12 @@ bool EventQueue::publishEvent(EventType eventType, const String& insightId, cons
 }
 
 bool EventQueue::publishEvent(const Event& event) {
-    // Add the event to the queue
-    if (xQueueSend(eventQueue, &event, 0) == pdPASS) {
-        return true;
+    Event* copy = new (std::nothrow) Event(event);
+    if (!copy) return false;
+    if (xQueueSend(eventQueue, &copy, 0) == pdPASS) {
+        return true;  // ownership passes to eventProcessingTask
     }
+    delete copy;
     return false;
 }
 
@@ -90,7 +100,7 @@ void EventQueue::end() {
 
 void EventQueue::eventProcessingTask(void* parameter) {
     EventQueue* self = static_cast<EventQueue*>(parameter);
-    Event event;
+    Event* event = nullptr;
     
     // Process events in a loop
     while (self->isRunning) {
@@ -99,10 +109,12 @@ void EventQueue::eventProcessingTask(void* parameter) {
             // Process the event by calling all registered callbacks
             if (xSemaphoreTake(self->callbackMutex, portMAX_DELAY) == pdTRUE) {
                 for (const auto& callback : self->eventCallbacks) {
-                    callback(event);
+                    callback(*event);
                 }
                 xSemaphoreGive(self->callbackMutex);
             }
+            delete event;
+            event = nullptr;
         }
         // Small delay to prevent CPU hogging
         vTaskDelay(1);
