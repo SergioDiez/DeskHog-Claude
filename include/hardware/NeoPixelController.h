@@ -39,4 +39,6 @@ private:
     unsigned long lastUpdate;
     float breathPhase;
     std::atomic<bool> alertMode;
+    std::atomic<bool> suspended;  // set from EventQueue task on SYSTEM_SUSPENDING/RESUMED
+    bool poweredOff = false;      // only touched by neoPixelTask
 };

@@ -93,6 +93,17 @@ public:
      */
     void setBrightness(uint8_t brightness);
 
+    /**
+     * @brief Backlight off + ST7789 SLPIN (panel keeps its frame). Call from lvglTask only.
+     */
+    void sleep();
+
+    /**
+     * @brief ST7789 SLPOUT + restore backlight. Blocks ~120 ms (panel wake-up time).
+     *        Call from lvglTask only.
+     */
+    void wake();
+
 private:
     uint16_t _screen_width;
     uint16_t _screen_height;
@@ -104,8 +115,8 @@ private:
     
     Adafruit_ST7789* _tft;
     lv_display_t* _display;
-    lv_color_t* _buf1;
-    lv_color_t* _buf2;
+    uint8_t* _buf1;            // RGB565 draw buffer (internal RAM when available)
+    uint8_t _brightness = 204; // last backlight level, restored by wake()
     SemaphoreHandle_t _lvgl_mutex;
     
     /**

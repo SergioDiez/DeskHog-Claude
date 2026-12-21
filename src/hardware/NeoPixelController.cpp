@@ -8,7 +8,8 @@ NeoPixelController::NeoPixelController()
     // No explicit member initializer for leds array or FastLED controller here
     : lastUpdate(0),
       breathPhase(0.0f),
-      alertMode(false) {
+      alertMode(false),
+      suspended(false) {
 }
 
 void NeoPixelController::begin() {
@@ -32,6 +33,25 @@ void NeoPixelController::begin() {
 }
 
 void NeoPixelController::update() {
+    // Suspend: blank the LED and cut its power rail (a WS2812 latches its last colour).
+    if (suspended.load()) {
+        if (!poweredOff) {
+            leds[0] = CRGB::Black;
+            FastLED.show();
+            #if defined(NEOPIXEL_POWER)
+              digitalWrite(NEOPIXEL_POWER, LOW);
+            #endif
+            poweredOff = true;
+        }
+        return;
+    }
+    if (poweredOff) {
+        #if defined(NEOPIXEL_POWER)
+          digitalWrite(NEOPIXEL_POWER, HIGH);
+        #endif
+        poweredOff = false;
+    }
+
     unsigned long currentTime = millis();
     if (currentTime - lastUpdate < UPDATE_INTERVAL_MS) {
         return;
@@ -75,6 +95,8 @@ void NeoPixelController::update() {
 
 void NeoPixelController::attachEventQueue(EventQueue& eventQueue) {
     eventQueue.subscribe([this](const Event& event) {
+        if (event.type == EventType::SYSTEM_SUSPENDING) { suspended.store(true); return; }
+        if (event.type == EventType::SYSTEM_RESUMED) { suspended.store(false); return; }
         if (event.type != EventType::CLAUDE_EVENT_RECEIVED) return;
         // The endpoint already validated `status` is present; parse just that field.
         DynamicJsonDocument doc(256);

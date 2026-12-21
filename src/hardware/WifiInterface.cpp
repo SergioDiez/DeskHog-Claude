@@ -42,7 +42,31 @@ void WiFiInterface::setEventQueue(EventQueue* queue) {
     _eventQueue = queue;
 }
 
+void WiFiInterface::suspendRadio() {
+    if (_suspended) return;
+    _suspended = true;
+    Serial.println("WiFiInterface: suspending radio");
+    // Leave CONNECTING/AP_MODE first so process() neither times out into AP mode
+    // nor touches the DNS server while we tear things down.
+    updateState(WiFiState::DISCONNECTED);
+    if (_dnsServer) {
+        stopAccessPoint();
+    }
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+}
+
+void WiFiInterface::resumeRadio() {
+    if (!_suspended) return;
+    _suspended = false;
+    Serial.println("WiFiInterface: resuming radio");
+    WiFi.mode(WIFI_STA);
+    // Same path as boot: connect with stored credentials, or start the AP if none.
+    _configManager.checkWiFiCredentialsAndPublish();
+}
+
 void WiFiInterface::handleWiFiCredentialEvent(const Event& event) {
+    if (_suspended) return;  // stale event queued before suspend; resumeRadio() re-issues it
     if (event.type == EventType::WIFI_CREDENTIALS_FOUND) {
         Serial.println("WiFi credentials found event received, preparing to connect and stop AP on success.");
         _attemptingNewConnectionAfterPortal = true; // Set flag
@@ -73,7 +97,7 @@ void WiFiInterface::updateState(WiFiState newState) {
                 _eventQueue->publishEvent(EventType::WIFI_CONNECTED, "");
                 break;
             case WiFiState::DISCONNECTED:
-                if (!_configManager.hasWiFiCredentials()) {
+                if (!_suspended && !_configManager.hasWiFiCredentials()) {
                     _eventQueue->publishEvent(EventType::NEED_WIFI_CREDENTIALS, "");
                 }
                 break;
@@ -111,6 +135,10 @@ void WiFiInterface::begin() {
             if (event.type == EventType::WIFI_CREDENTIALS_FOUND || 
                 event.type == EventType::NEED_WIFI_CREDENTIALS) {
                 this->handleWiFiCredentialEvent(event);
+            } else if (event.type == EventType::SYSTEM_SUSPENDING) {
+                this->suspendRadio();
+            } else if (event.type == EventType::SYSTEM_RESUMED) {
+                this->resumeRadio();
             }
         });
     }
