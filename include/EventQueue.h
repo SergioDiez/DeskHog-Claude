@@ -26,7 +26,8 @@ enum class EventType {
     OTA_PROCESS_END,
     CARD_CONFIG_CHANGED,
     CARD_TITLE_UPDATED,
-    CLAUDE_EVENT_RECEIVED, ///< Claude Code session status update (label in insightId, payload JSON in jsonData)
+    AGENTS_STATE_UPDATED,  ///< Rex bridge posted the Claude sessions list (payload JSON in jsonData)
+    AGENT_JUMP_REQUESTED,  ///< User pressed ● on the agents card (Rex block id in insightId)
     SYSTEM_SUSPENDING,     ///< PowerManager is about to light-sleep / power off: release radio, LEDs
     SYSTEM_RESUMED         ///< PowerManager woke from light sleep: bring radio, LEDs back
 };

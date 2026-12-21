@@ -8,7 +8,8 @@ NeoPixelController::NeoPixelController()
     // No explicit member initializer for leds array or FastLED controller here
     : lastUpdate(0),
       breathPhase(0.0f),
-      alertMode(false),
+      agentLed(static_cast<uint8_t>(AgentLed::Steady)),
+      lastAgentsMs(0),
       suspended(false) {
 }
 
@@ -59,23 +60,38 @@ void NeoPixelController::update() {
 
     lastUpdate = currentTime;
 
-    breathPhase += BREATH_SPEED;
-    if (breathPhase >= BREATH_CYCLE) {
-        breathPhase -= BREATH_CYCLE;
+    AgentLed mode = static_cast<AgentLed>(agentLed.load());
+    uint32_t last = lastAgentsMs.load();
+    if (last == 0 || static_cast<int32_t>(currentTime - last) > static_cast<int32_t>(AGENTS_STALE_MS)) {
+        mode = AgentLed::Steady;  // no bridge, or it went quiet
     }
 
-    float brightness = (sin(breathPhase) + 1.0f) * 0.5f;
+    switch (mode) {
+        case AgentLed::Blink: {
+            bool on = (currentTime / BLINK_HALF_PERIOD_MS) % 2 == 0;
+            leds[0] = on ? CRGB(255, 0, 0) : CRGB::Black;
+            FastLED.show();
+            return;
+        }
+        case AgentLed::Pulse: {
+            breathPhase += BREATH_SPEED;
+            if (breathPhase >= BREATH_CYCLE) {
+                breathPhase -= BREATH_CYCLE;
+            }
+            showBreathing((sin(breathPhase) + 1.0f) * 0.5f);
+            return;
+        }
+        case AgentLed::Steady:
+        default:
+            // Hold the colour at a low fixed level; keep the phase where it is
+            // so a later pulse resumes smoothly.
+            showBreathing(0.25f);
+            return;
+    }
+}
+
+void NeoPixelController::showBreathing(float brightness) {
     const uint8_t MIN_VALUE = static_cast<uint8_t>(255.0f * 0.05f);
-
-    if (alertMode.load()) {
-        // Red breathing for Claude alert state. Brightness oscillates faster to
-        // feel urgent without changing the actual phase clock elsewhere.
-        float pulse = (sin(breathPhase * 3.0f) + 1.0f) * 0.5f;
-        uint8_t r = constrain(static_cast<long>(pulse * 255), MIN_VALUE, 255);
-        leds[0] = CRGB(r, 0, 0);
-        FastLED.show();
-        return;
-    }
 
     float redVar = sin(breathPhase * 1.1f) * COLOR_VARIANCE;
     float greenVar = sin(breathPhase * 0.9f) * COLOR_VARIANCE;
@@ -97,12 +113,21 @@ void NeoPixelController::attachEventQueue(EventQueue& eventQueue) {
     eventQueue.subscribe([this](const Event& event) {
         if (event.type == EventType::SYSTEM_SUSPENDING) { suspended.store(true); return; }
         if (event.type == EventType::SYSTEM_RESUMED) { suspended.store(false); return; }
-        if (event.type != EventType::CLAUDE_EVENT_RECEIVED) return;
-        // The endpoint already validated `status` is present; parse just that field.
-        DynamicJsonDocument doc(256);
-        if (deserializeJson(doc, event.jsonData)) return;
-        const char* status = doc["status"].as<const char*>();
-        if (!status) return;
-        alertMode.store(strcmp(status, "alert") == 0);
+        if (event.type != EventType::AGENTS_STATE_UPDATED) return;
+
+        StaticJsonDocument<96> filter;
+        filter["agents"][0]["state"] = true;
+        DynamicJsonDocument doc(1024);
+        if (deserializeJson(doc, event.jsonData, DeserializationOption::Filter(filter))) return;
+
+        AgentLed mode = AgentLed::Steady;
+        for (JsonObject agent : doc["agents"].as<JsonArray>()) {
+            const char* state = agent["state"] | "";
+            if (strcmp(state, "blocked") == 0) { mode = AgentLed::Blink; break; }
+            if (strcmp(state, "working") == 0) mode = AgentLed::Pulse;
+        }
+        agentLed.store(static_cast<uint8_t>(mode));
+        uint32_t now = millis();
+        lastAgentsMs.store(now == 0 ? 1 : now);
     });
 }

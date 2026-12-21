@@ -49,6 +49,16 @@ CaptivePortal::CaptivePortal(ConfigManager& configManager, WiFiInterface& wifiIn
       _last_action_was_success(false),
       _last_action_message(""),
       _action_queue() { // Initialize the action queue vector (assuming _action_queue is a member declared in CaptivePortal.h)
+    _jumpMutex = xSemaphoreCreateMutex();
+    // AGENT_JUMP_REQUESTED comes from the agents card (LVGL task) via the
+    // event task; the bridge collects it in its next /api/agents/state call.
+    _eventQueue.subscribe([this](const Event& event) {
+        if (event.type != EventType::AGENT_JUMP_REQUESTED) return;
+        if (_jumpMutex && xSemaphoreTake(_jumpMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            _pendingJump = event.insightId;
+            xSemaphoreGive(_jumpMutex);
+        }
+    });
 }
 
 void CaptivePortal::begin() {
@@ -103,11 +113,11 @@ void CaptivePortal::begin() {
                   }
               });
 
-    // Claude Code session events (hooks POST here)
-    _server.on("/api/claude/event", HTTP_OPTIONS,
+    // Rex bridge: posts the Claude sessions list, gets pending jumps back
+    _server.on("/api/agents/state", HTTP_OPTIONS,
               std::bind(&CaptivePortal::handleCorsPreflight, this, std::placeholders::_1));
-    _server.on("/api/claude/event", HTTP_POST,
-              std::bind(&CaptivePortal::handleClaudeEvent, this, std::placeholders::_1),
+    _server.on("/api/agents/state", HTTP_POST,
+              std::bind(&CaptivePortal::handleAgentsState, this, std::placeholders::_1),
               NULL,
               [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total){
                   // Accumulate body across chunks (max ~2KB; bigger payloads are dropped)
@@ -801,7 +811,7 @@ void CaptivePortal::handleSaveConfiguredCards(AsyncWebServerRequest *request) {
     request->send(response);
 }
 
-void CaptivePortal::handleClaudeEvent(AsyncWebServerRequest *request) {
+void CaptivePortal::handleAgentsState(AsyncWebServerRequest *request) {
     String body;
     if (request->_tempObject != nullptr) {
         body = String((char*)request->_tempObject);
@@ -809,53 +819,40 @@ void CaptivePortal::handleClaudeEvent(AsyncWebServerRequest *request) {
         request->_tempObject = nullptr;
     }
 
-    auto sendError = [&](int code, const char* msg) {
-        DynamicJsonDocument errDoc(128);
-        errDoc["ok"] = false;
-        errDoc["error"] = msg;
-        String json;
-        serializeJson(errDoc, json);
+    auto send = [&](int code, const String& json) {
         AsyncWebServerResponse* r = request->beginResponse(code, "application/json", json);
         r->addHeader("Access-Control-Allow-Origin", "*");
         request->send(r);
     };
 
-    if (body.isEmpty()) {
-        sendError(400, "empty body");
+    // Light validation only: the card parses the payload on the LVGL task.
+    StaticJsonDocument<64> filter;
+    filter["agents"] = true;
+    DynamicJsonDocument doc(3072);
+    if (body.isEmpty() ||
+        deserializeJson(doc, body, DeserializationOption::Filter(filter)) ||
+        !doc["agents"].is<JsonArray>()) {
+        send(400, "{\"ok\":false,\"error\":\"expected {\\\"agents\\\":[...]}\"}");
         return;
     }
 
-    DynamicJsonDocument doc(1024);
-    DeserializationError err = deserializeJson(doc, body);
-    if (err) {
-        sendError(400, "invalid json");
+    if (!_eventQueue.publishEvent(EventType::AGENTS_STATE_UPDATED, "", body)) {
+        send(503, "{\"ok\":false,\"error\":\"event queue full\"}");
         return;
     }
 
-    if (!doc.containsKey("label") || !doc.containsKey("status")) {
-        sendError(400, "missing label or status");
-        return;
+    // Hand over a pending jump, if the user pressed ● since the last post.
+    String jump;
+    if (_jumpMutex && xSemaphoreTake(_jumpMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        jump = _pendingJump;
+        _pendingJump = "";
+        xSemaphoreGive(_jumpMutex);
     }
 
-    String label = doc["label"].as<String>();
-    String status = doc["status"].as<String>();
-    if (label.isEmpty() || status.isEmpty()) {
-        sendError(400, "empty label or status");
-        return;
-    }
-
-    bool queued = _eventQueue.publishEvent(EventType::CLAUDE_EVENT_RECEIVED, label, body);
-    if (!queued) {
-        sendError(503, "event queue full");
-        return;
-    }
-    Serial.printf("[claude] label=%s status=%s\n", label.c_str(), status.c_str());
-
-    DynamicJsonDocument okDoc(128);
-    okDoc["ok"] = true;
+    DynamicJsonDocument out(192);
+    out["ok"] = true;
+    if (!jump.isEmpty()) out["jump"] = jump;
     String json;
-    serializeJson(okDoc, json);
-    AsyncWebServerResponse* r = request->beginResponse(202, "application/json", json);
-    r->addHeader("Access-Control-Allow-Origin", "*");
-    request->send(r);
+    serializeJson(out, json);
+    send(200, json);
 }

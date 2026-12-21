@@ -18,12 +18,14 @@ public:
     void update();
 
     /**
-     * @brief Subscribe to CLAUDE_EVENT_RECEIVED to drive a red alert breathing mode.
+     * @brief Subscribe to AGENTS_STATE_UPDATED (Rex bridge) and power events.
      *
-     * When any Claude slot reports status="alert", the LED flips to red breathing.
-     * When the same slot reports any non-alert status (or another slot does), the
-     * LED returns to the default rainbow breathing. The flag is atomic so the
-     * EventQueue task can set it without coordinating with the NeoPixel task.
+     * The LED shows the most urgent state among the Claude sessions:
+     *   - any agent blocked (waiting for the user) -> red blink
+     *   - else any agent working                   -> breathing pulse
+     *   - else (idle, none, or no news for STALE_MS) -> steady dim light
+     * The mode and timestamp are atomics so the EventQueue task can set them
+     * without coordinating with the NeoPixel task.
      */
     void attachEventQueue(EventQueue& eventQueue);
 
@@ -38,7 +40,14 @@ private:
     CRGB leds[NUM_PIXELS]; // Changed from Adafruit_NeoPixel pixel;
     unsigned long lastUpdate;
     float breathPhase;
-    std::atomic<bool> alertMode;
+    enum class AgentLed : uint8_t { Steady, Pulse, Blink };
+    static constexpr uint32_t AGENTS_STALE_MS = 10000;   // bridge posts every ~1.5 s
+    static constexpr uint32_t BLINK_HALF_PERIOD_MS = 400;
+
+    void showBreathing(float brightness);
+
+    std::atomic<uint8_t> agentLed;
+    std::atomic<uint32_t> lastAgentsMs;
     std::atomic<bool> suspended;  // set from EventQueue task on SYSTEM_SUSPENDING/RESUMED
     bool poweredOff = false;      // only touched by neoPixelTask
 };

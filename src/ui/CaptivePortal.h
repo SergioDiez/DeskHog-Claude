@@ -159,16 +159,20 @@ private:
     void handleSaveConfiguredCards(AsyncWebServerRequest *request);
 
     /**
-     * @brief Receive a Claude Code session lifecycle event over HTTP
+     * @brief Receive the Claude sessions list from the Rex bridge
      *
-     * POST body is JSON of the form
-     *   {"label": "main", "status": "working", "hook": "PreToolUse",
-     *    "tool": "Bash", "session_id": "uuid"}
-     * `label` and `status` are required; everything else is optional.
-     * Publishes a CLAUDE_EVENT_RECEIVED event with the label as insightId
-     * and the raw body as jsonData.
+     * POST body: {"agents":[{"id":"block:...","title":"...","state":"blocked"}]}
+     * sorted most urgent first. Publishes AGENTS_STATE_UPDATED. The response
+     * is {"ok":true} plus "jump":"<block id>" when the user pressed ● on the
+     * agents card since the previous post.
      */
-    void handleClaudeEvent(AsyncWebServerRequest *request);
+    void handleAgentsState(AsyncWebServerRequest *request);
+
+    // Jump requested on the device, waiting for the bridge's next post.
+    // Written on the event task, read on the AsyncTCP task.
+    SemaphoreHandle_t _jumpMutex = nullptr;
+    String _pendingJump;
+
 
     /**
      * @brief Handle captive portal detection

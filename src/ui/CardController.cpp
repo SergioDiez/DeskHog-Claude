@@ -55,12 +55,6 @@ CardController::~CardController() {
     }
     dynamicCards.clear();
 
-    // Clean up ephemeral Claude cards — same shape, just a separate container
-    // (kept out of dynamicCards so reconcileCards leaves them alone).
-    for (auto& cardInstance : ephemeralClaudeCards) {
-        delete cardInstance.handler;
-    }
-    ephemeralClaudeCards.clear();
     
     // Release mutex if we took it
     if (displayInterface && displayInterface->getMutexPtr()) {
@@ -126,10 +120,10 @@ void CardController::initialize(DisplayInterface* display) {
         }
     });
 
-    // Subscribe to Claude lifecycle events for auto-provisioning ephemeral cards.
+    // Subscribe to the Rex bridge's agent list.
     eventQueue.subscribe([this](const Event& event) {
-        if (event.type == EventType::CLAUDE_EVENT_RECEIVED) {
-            handleClaudeEvent(event);
+        if (event.type == EventType::AGENTS_STATE_UPDATED) {
+            handleAgentsState(event);
         }
     });
 }
@@ -371,26 +365,26 @@ void CardController::initializeCardTypes() {
     };
     registerCardType(questionDef);
     
-    // Register CLAUDE_SESSION card type
-    CardDefinition claudeDef;
-    claudeDef.type = CardType::CLAUDE_SESSION;
-    claudeDef.name = "Claude Session";
-    claudeDef.allowMultiple = true;
-    claudeDef.needsConfigInput = true;
-    claudeDef.configInputLabel = "Label (matches $DESKHOG_LABEL from hook)";
-    claudeDef.uiDescription = "Live status of a Claude Code session";
-    claudeDef.factory = [this](const String& configValue) -> lv_obj_t* {
-        ClaudeSessionCard* newCard = new ClaudeSessionCard(screen, eventQueue, configValue, cardStack);
+    // Register AGENTS card type
+    CardDefinition agentsDef;
+    agentsDef.type = CardType::AGENTS;
+    agentsDef.name = "Agentes (Rex)";
+    agentsDef.allowMultiple = false;
+    agentsDef.needsConfigInput = false;
+    agentsDef.configInputLabel = "";
+    agentsDef.uiDescription = "Claude Code sessions in Rex; press the center button to jump to the one waiting for you";
+    agentsDef.factory = [this](const String& configValue) -> lv_obj_t* {
+        AgentsCard* newCard = new AgentsCard(screen, eventQueue);
         if (newCard && newCard->getCard()) {
             CardInstance instance{newCard, newCard->getCard()};
-            dynamicCards[CardType::CLAUDE_SESSION].push_back(instance);
+            dynamicCards[CardType::AGENTS].push_back(instance);
             cardStack->registerInputHandler(newCard->getCard(), newCard);
             return newCard->getCard();
         }
         delete newCard;
         return nullptr;
     };
-    registerCardType(claudeDef);
+    registerCardType(agentsDef);
 
     // Register PADDLE card type
     CardDefinition paddleDef;
@@ -603,90 +597,29 @@ void CardController::dispatchToLVGLTask(std::function<void()> update_func, bool 
     }
 }
 
-ClaudeSessionCard* CardController::findClaudeCard(const String& label) {
-    // Check ephemeral first (more likely to be the hot path).
-    for (auto& instance : ephemeralClaudeCards) {
-        auto* card = static_cast<ClaudeSessionCard*>(instance.handler);
-        if (card && card->getLabel() == label) return card;
-    }
-    // Then check pinned/NVS-backed.
-    auto it = dynamicCards.find(CardType::CLAUDE_SESSION);
-    if (it != dynamicCards.end()) {
-        for (auto& instance : it->second) {
-            auto* card = static_cast<ClaudeSessionCard*>(instance.handler);
-            if (card && card->getLabel() == label) return card;
-        }
-    }
-    return nullptr;
-}
+void CardController::handleAgentsState(const Event& event) {
+    String json = event.jsonData;
+    dispatchToLVGLTask([this, json]() {
+        // Look the card up when the callback runs, not when it was queued, so
+        // a card removed in between is never touched.
+        auto it = dynamicCards.find(CardType::AGENTS);
+        if (it == dynamicCards.end() || it->second.empty()) return;
+        CardInstance& instance = it->second.front();
+        auto* card = static_cast<AgentsCard*>(instance.handler);
+        if (!card) return;
 
-void CardController::handleClaudeEvent(const Event& event) {
-    const String& label = event.insightId;
-    if (label.isEmpty()) return;
+        bool needsUser = card->applyState(json);
+        if (!needsUser || !instance.lvglCard || !cardStack) return;
 
-    DynamicJsonDocument doc(512);
-    if (deserializeJson(doc, event.jsonData)) return;
-    String hook = doc["hook"].as<String>();
-
-    if (hook == "SessionEnd") {
-        // Only auto-remove ephemerals — leave portal-pinned cards alone.
-        removeEphemeralClaudeCard(label);
-        return;
-    }
-
-    // For all other hooks: find-or-create the card AND deliver the payload.
-    // Doing both in the same dispatched callback closes the window where a
-    // freshly-spawned card would miss the very event that triggered it.
-    ensureEphemeralClaudeCard(label, event.jsonData);
-}
-
-void CardController::ensureEphemeralClaudeCard(const String& label, const String& jsonData) {
-    String labelCopy = label;
-    String jsonCopy = jsonData;
-    dispatchToLVGLTask([this, labelCopy, jsonCopy]() {
-        ClaudeSessionCard* card = findClaudeCard(labelCopy);
-        if (card == nullptr) {
-            if (!displayInterface || !displayInterface->takeMutex(portMAX_DELAY)) return;
-            card = new ClaudeSessionCard(screen, eventQueue, labelCopy, cardStack, /*ephemeral=*/true);
-            if (card && card->getCard()) {
-                CardInstance instance{card, card->getCard()};
-                ephemeralClaudeCards.push_back(instance);
-                cardStack->addCard(card->getCard());
-                cardStack->registerInputHandler(card->getCard(), card);
-                cardStack->forceUpdateIndicators();
-                Serial.printf("[claude] auto-created card '%s'\n", labelCopy.c_str());
-            } else {
-                delete card;
-                card = nullptr;
+        lv_obj_t* container = lv_obj_get_parent(instance.lvglCard);
+        if (!container) return;
+        uint32_t count = cardStack->getCardCount();
+        for (uint32_t i = 0; i < count; ++i) {
+            if (lv_obj_get_child(container, i) == instance.lvglCard) {
+                cardStack->goToCard((uint8_t)i);
+                break;
             }
-            displayInterface->giveMutex();
         }
-        if (card) {
-            card->ingest(jsonCopy);
-        }
-    });
-}
-
-void CardController::removeEphemeralClaudeCard(const String& label) {
-    String labelCopy = label;
-    dispatchToLVGLTask([this, labelCopy]() {
-        if (!displayInterface || !displayInterface->takeMutex(portMAX_DELAY)) return;
-
-        for (auto it = ephemeralClaudeCards.begin(); it != ephemeralClaudeCards.end(); ++it) {
-            auto* card = static_cast<ClaudeSessionCard*>(it->handler);
-            if (!card || card->getLabel() != labelCopy) continue;
-
-            // Order matches reconcileCards: notify, drop from stack, then delete.
-            card->prepareForRemoval();
-            if (it->lvglCard) cardStack->removeCard(it->lvglCard);
-            delete card;
-            ephemeralClaudeCards.erase(it);
-            cardStack->forceUpdateIndicators();
-            Serial.printf("[claude] removed ephemeral card '%s'\n", labelCopy.c_str());
-            break;
-        }
-
-        displayInterface->giveMutex();
     });
 }
 

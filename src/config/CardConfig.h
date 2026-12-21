@@ -14,7 +14,7 @@ enum class CardType {
     FLAPPY_HOG,      ///< Flappy Hog game card
     QUESTION,        ///< Question trivia card
     PADDLE,          ///< Paddle game card
-    CLAUDE_SESSION   ///< Live status of a Claude Code session (driven by hook HTTP pushes)
+    AGENTS           ///< Claude Code sessions in Rex panes (fed by rex-bridge/)
     // New card types can be added here
 };
 
@@ -86,7 +86,7 @@ inline String cardTypeToString(CardType type) {
         case CardType::FLAPPY_HOG: return "FLAPPY_HOG";
         case CardType::QUESTION: return "QUESTION";
         case CardType::PADDLE: return "PADDLE";
-        case CardType::CLAUDE_SESSION: return "CLAUDE_SESSION";
+        case CardType::AGENTS: return "AGENTS";
         default: return "UNKNOWN";
     }
 }
@@ -103,6 +103,6 @@ inline CardType stringToCardType(const String& str) {
     if (str == "FLAPPY_HOG") return CardType::FLAPPY_HOG;
     if (str == "QUESTION") return CardType::QUESTION;
     if (str == "PADDLE") return CardType::PADDLE;
-    if (str == "CLAUDE_SESSION") return CardType::CLAUDE_SESSION;
+    if (str == "AGENTS") return CardType::AGENTS;
     return CardType::INSIGHT; // Default fallback
 }
