@@ -40,7 +40,7 @@ only follows jump requests for panes it reported itself.
 
 ```sh
 ./rex-bridge/install.sh              # installs a launchd agent and starts it
-DESKHOG_HOST=192.168.1.178 ./rex-bridge/install.sh   # if mDNS doesn't resolve
+DESKHOG_HOST=192.168.1.50 ./rex-bridge/install.sh   # if mDNS doesn't resolve
 ./rex-bridge/install.sh uninstall    # stops it and removes the agent
 ```
 
