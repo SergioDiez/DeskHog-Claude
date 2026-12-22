@@ -34,15 +34,15 @@
 #include "EventQueue.h"
 #include "esp_partition.h" // Include for partition functions
 #include "OtaManager.h"
-#include <esp_sleep.h> // Added for deep sleep functionality
-#include <esp_pm.h> // Added for power management
+#include "hardware/PowerManager.h"
 
 // Display dimensions
 #define SCREEN_WIDTH 240
 #define SCREEN_HEIGHT 135
 
 // LVGL display buffer size
-#define LVGL_BUFFER_ROWS 135  // Full screen height
+// Partial buffer kept in internal SRAM (240 x 30 x 2 B = 14.4 KB); LVGL renders in strips.
+#define LVGL_BUFFER_ROWS 30
 
 // Button configuration
 #define NUM_BUTTONS 3
@@ -65,6 +65,7 @@ PostHogClient* posthogClient;
 EventQueue* eventQueue; // Add global EventQueue
 NeoPixelController* neoPixelController;  // Renamed from neoPixelManager
 OtaManager* otaManager;
+PowerManager* powerManager;
 
 // Task handles
 TaskHandle_t wifiTask;
@@ -108,10 +109,6 @@ void lvglHandlerTask(void* parameter) {
     TickType_t lastButtonCheck = xTaskGetTickCount();
     const TickType_t buttonCheckInterval = pdMS_TO_TICKS(50); // Check buttons every 50ms
     
-    static unsigned long powerOffPressStartTime = 0;
-    // static bool upPressedState = false; // Unused
-    // static bool downPressedState = false; // Unused
-
     while (1) {
         // Handle LVGL tasks
         displayInterface->handleLVGLTasks();
@@ -128,35 +125,14 @@ void lvglHandlerTask(void* parameter) {
                 buttons[i].update();
             }
 
-            // Get current state of UP and DOWN buttons
-            // BUTTON_UP is pressed when HIGH (INPUT_PULLDOWN)
-            // BUTTON_DOWN is pressed when LOW (INPUT_PULLUP)
-            bool centerButtonHeld = (buttons[Input::BUTTON_CENTER].read() == HIGH);
-            bool downButtonHeld = (buttons[Input::BUTTON_DOWN].read() == LOW);
+            // ● + ▼ press = suspend, hold 3 s = power off (see PowerManager).
+            // BUTTON_DOWN is active LOW (pull-up); CENTER and UP are active HIGH (pull-down).
+            bool upHeld = (buttons[Input::BUTTON_UP].read() == HIGH);
+            bool centerHeld = (buttons[Input::BUTTON_CENTER].read() == HIGH);
+            bool downHeld = (buttons[Input::BUTTON_DOWN].read() == LOW);
 
-            if (centerButtonHeld && downButtonHeld) {
-                if (powerOffPressStartTime == 0) { // Both pressed, start timer
-                    powerOffPressStartTime = millis();
-                } else {
-                    if (millis() - powerOffPressStartTime >= 2000) { // Held for 2 seconds
-                        Serial.println("Simultaneous CENTER and DOWN hold for 2s detected. Entering deep sleep.");
-                        // Optional: Turn off display backlight or other peripherals before sleep
-                        // displayInterface->setBacklight(0); // Example if such a function exists
-			esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
-                        esp_deep_sleep_start();
-                    }
-                }
-            } else {
-                // If either button is released or not simultaneously pressed, reset the timer
-                powerOffPressStartTime = 0;
-
-                // Process individual button presses if power-off sequence is not active or completed.
-                // Check .pressed() for single press actions (triggers on state change).
-                // This ensures that navigation still works if the power-off combo isn't fully executed.
+            if (!powerManager->update(upHeld, centerHeld, downHeld)) {
                 if (buttons[Input::BUTTON_UP].pressed()) {
-                    // Ensure this doesn't trigger if it was part of the combo that just got released
-                    // However, .pressed() fires on the transition, so if it was held and released, 
-                    // it won't fire again here unless pressed again separately.
                     cardController->getCardStack()->handleButtonPress(Input::BUTTON_UP);
                 }
                 if (buttons[Input::BUTTON_DOWN].pressed()) {
@@ -185,6 +161,9 @@ void setup() {
     delay(100);  // Give serial port time to initialize
     Serial.println("Starting up...");
 
+    // Must run before any peripheral init: lifts pin holds left by a previous power-off.
+    PowerManager::releaseSleepHolds();
+
     if (psramInit()) {
         Serial.println("PSRAM initialized successfully");
         Serial.printf("Total PSRAM: %d bytes\n", ESP.getPsramSize());
@@ -197,19 +176,8 @@ void setup() {
         while(1); // Stop here if PSRAM init fails
     }
 
-    // Configure power management for automatic light sleep
-    esp_pm_config_t pm_config = {
-        .max_freq_mhz = 240,  // Maximum CPU frequency
-        .min_freq_mhz = 10,   // Minimum CPU frequency when idle
-        .light_sleep_enable = true  // Enable automatic light sleep
-    };
-    
-    esp_err_t pm_result = esp_pm_configure(&pm_config);
-    if (pm_result == ESP_OK) {
-        Serial.println("Power management configured: Light sleep enabled");
-    } else {
-        Serial.printf("Failed to configure power management: %s\n", esp_err_to_name(pm_result));
-    }
+    // Note: automatic light sleep (esp_pm) is unavailable: the precompiled Arduino
+    // libs are built without CONFIG_PM_ENABLE. Suspend is explicit, via PowerManager.
     
     // Add Partition Logging Here
     Serial.println("--- Partition Table Info ---");
@@ -247,6 +215,7 @@ void setup() {
     // Initialize NeoPixel controller
     neoPixelController = new NeoPixelController();
     neoPixelController->begin();
+    neoPixelController->attachEventQueue(*eventQueue);
     
     // Initialize config manager with event queue
     configManager = new ConfigManager(*eventQueue);
@@ -269,12 +238,8 @@ void setup() {
     // Initialize buttons
     Input::configureButtons();
     
-    // Configure GPIO wakeup for buttons to wake from light sleep
-    gpio_wakeup_enable((gpio_num_t)Input::BUTTON_UP, GPIO_INTR_HIGH_LEVEL);
-    gpio_wakeup_enable((gpio_num_t)Input::BUTTON_DOWN, GPIO_INTR_LOW_LEVEL);  
-    gpio_wakeup_enable((gpio_num_t)Input::BUTTON_CENTER, GPIO_INTR_HIGH_LEVEL);
-    esp_sleep_enable_gpio_wakeup();
-    Serial.println("GPIO wakeup configured for buttons");
+    // Suspend / power-off on ● + ▼ (wake sources are armed only right before sleeping)
+    powerManager = new PowerManager(*displayInterface, *eventQueue);
     
     // Create and initialize card controller
     cardController = new CardController(

@@ -88,11 +88,12 @@ Use `tech-details.md` to give your agent broad context on the device. Still, eve
 
 Think of your AI as a speedy junior dev: brilliant but prone to mistakes. You’re the senior dev keeping it on track. With that balance, AI can boost productivity while keeping DeskHog reliable.
 
-## Power off
+## Suspend and power off
 
-If you want to turn the device off, hold ● + ▼ for two seconds. The device will enter deep sleep mode. 
+- **Suspend:** press ● + ▼ together and release. The screen, WiFi and LED turn off (light sleep). Press any button to resume instantly where you left off; WiFi reconnects within a few seconds.
+- **Power off:** hold ● + ▼ for three seconds. The screen goes dark; release the buttons and the device enters deep sleep. Press ● (or the reset tab) to boot it again.
 
-To wake the device, press the reset tab on the left. 
+The tab on the left is the hardware **reset** button: pressing it always restarts the device.
 
 ## UI progress
 - Status card: working

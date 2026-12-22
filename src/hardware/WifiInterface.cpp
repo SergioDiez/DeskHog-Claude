@@ -1,5 +1,20 @@
 #include "WifiInterface.h"
 #include "ui/ProvisioningCard.h"
+#include <ESPmDNS.h>
+
+static const char* MDNS_HOSTNAME = "deskhog";
+static bool mdnsStarted = false;
+
+static void startMdnsIfNeeded() {
+    if (mdnsStarted) return;
+    if (MDNS.begin(MDNS_HOSTNAME)) {
+        MDNS.addService("http", "tcp", 80);
+        mdnsStarted = true;
+        Serial.printf("mDNS responder started: http://%s.local\n", MDNS_HOSTNAME);
+    } else {
+        Serial.println("mDNS: MDNS.begin() failed; deskhog.local will be unavailable");
+    }
+}
 
 WiFiInterface* WiFiInterface::_instance = nullptr;
 WiFiStateCallback WiFiInterface::_stateCallback = nullptr;
@@ -27,7 +42,31 @@ void WiFiInterface::setEventQueue(EventQueue* queue) {
     _eventQueue = queue;
 }
 
+void WiFiInterface::suspendRadio() {
+    if (_suspended) return;
+    _suspended = true;
+    Serial.println("WiFiInterface: suspending radio");
+    // Leave CONNECTING/AP_MODE first so process() neither times out into AP mode
+    // nor touches the DNS server while we tear things down.
+    updateState(WiFiState::DISCONNECTED);
+    if (_dnsServer) {
+        stopAccessPoint();
+    }
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+}
+
+void WiFiInterface::resumeRadio() {
+    if (!_suspended) return;
+    _suspended = false;
+    Serial.println("WiFiInterface: resuming radio");
+    WiFi.mode(WIFI_STA);
+    // Same path as boot: connect with stored credentials, or start the AP if none.
+    _configManager.checkWiFiCredentialsAndPublish();
+}
+
 void WiFiInterface::handleWiFiCredentialEvent(const Event& event) {
+    if (_suspended) return;  // stale event queued before suspend; resumeRadio() re-issues it
     if (event.type == EventType::WIFI_CREDENTIALS_FOUND) {
         Serial.println("WiFi credentials found event received, preparing to connect and stop AP on success.");
         _attemptingNewConnectionAfterPortal = true; // Set flag
@@ -58,7 +97,7 @@ void WiFiInterface::updateState(WiFiState newState) {
                 _eventQueue->publishEvent(EventType::WIFI_CONNECTED, "");
                 break;
             case WiFiState::DISCONNECTED:
-                if (!_configManager.hasWiFiCredentials()) {
+                if (!_suspended && !_configManager.hasWiFiCredentials()) {
                     _eventQueue->publishEvent(EventType::NEED_WIFI_CREDENTIALS, "");
                 }
                 break;
@@ -96,6 +135,10 @@ void WiFiInterface::begin() {
             if (event.type == EventType::WIFI_CREDENTIALS_FOUND || 
                 event.type == EventType::NEED_WIFI_CREDENTIALS) {
                 this->handleWiFiCredentialEvent(event);
+            } else if (event.type == EventType::SYSTEM_SUSPENDING) {
+                this->suspendRadio();
+            } else if (event.type == EventType::SYSTEM_RESUMED) {
+                this->resumeRadio();
             }
         });
     }
@@ -282,6 +325,7 @@ void WiFiInterface::onWiFiEvent(WiFiEvent_t event) {
         case ARDUINO_EVENT_WIFI_STA_GOT_IP:
             Serial.print("WiFi connected, IP address: ");
             Serial.println(WiFi.localIP());
+            startMdnsIfNeeded();
             if (_instance->_ui) {
                 _instance->_ui->updateConnectionStatus("Connected");
                 _instance->_ui->updateIPAddress(WiFi.localIP().toString());

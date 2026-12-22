@@ -1,5 +1,6 @@
 #include "ui/CardController.h"
 #include "ui/PaddleCard.h"
+#include <ArduinoJson.h>
 #include <algorithm>
 
 QueueHandle_t CardController::uiQueue = nullptr;
@@ -53,6 +54,7 @@ CardController::~CardController() {
         }
     }
     dynamicCards.clear();
+
     
     // Release mutex if we took it
     if (displayInterface && displayInterface->getMutexPtr()) {
@@ -110,11 +112,18 @@ void CardController::initialize(DisplayInterface* display) {
     
     // Subscribe to WiFi events
     eventQueue.subscribe([this](const Event& event) {
-        if (event.type == EventType::WIFI_CONNECTING || 
+        if (event.type == EventType::WIFI_CONNECTING ||
             event.type == EventType::WIFI_CONNECTED ||
             event.type == EventType::WIFI_CONNECTION_FAILED ||
             event.type == EventType::WIFI_AP_STARTED) {
             handleWiFiEvent(event);
+        }
+    });
+
+    // Subscribe to the Rex bridge's agent list.
+    eventQueue.subscribe([this](const Event& event) {
+        if (event.type == EventType::AGENTS_STATE_UPDATED) {
+            handleAgentsState(event);
         }
     });
 }
@@ -356,6 +365,27 @@ void CardController::initializeCardTypes() {
     };
     registerCardType(questionDef);
     
+    // Register AGENTS card type
+    CardDefinition agentsDef;
+    agentsDef.type = CardType::AGENTS;
+    agentsDef.name = "Agentes (Rex)";
+    agentsDef.allowMultiple = false;
+    agentsDef.needsConfigInput = false;
+    agentsDef.configInputLabel = "";
+    agentsDef.uiDescription = "Claude Code sessions in Rex; press the center button to jump to the one waiting for you";
+    agentsDef.factory = [this](const String& configValue) -> lv_obj_t* {
+        AgentsCard* newCard = new AgentsCard(screen, eventQueue);
+        if (newCard && newCard->getCard()) {
+            CardInstance instance{newCard, newCard->getCard()};
+            dynamicCards[CardType::AGENTS].push_back(instance);
+            cardStack->registerInputHandler(newCard->getCard(), newCard);
+            return newCard->getCard();
+        }
+        delete newCard;
+        return nullptr;
+    };
+    registerCardType(agentsDef);
+
     // Register PADDLE card type
     CardDefinition paddleDef;
     paddleDef.type = CardType::PADDLE;
@@ -565,6 +595,32 @@ void CardController::dispatchToLVGLTask(std::function<void()> update_func, bool 
                       to_front, xPortGetCoreID());
         delete callback;
     }
+}
+
+void CardController::handleAgentsState(const Event& event) {
+    String json = event.jsonData;
+    dispatchToLVGLTask([this, json]() {
+        // Look the card up when the callback runs, not when it was queued, so
+        // a card removed in between is never touched.
+        auto it = dynamicCards.find(CardType::AGENTS);
+        if (it == dynamicCards.end() || it->second.empty()) return;
+        CardInstance& instance = it->second.front();
+        auto* card = static_cast<AgentsCard*>(instance.handler);
+        if (!card) return;
+
+        bool needsUser = card->applyState(json);
+        if (!needsUser || !instance.lvglCard || !cardStack) return;
+
+        lv_obj_t* container = lv_obj_get_parent(instance.lvglCard);
+        if (!container) return;
+        uint32_t count = cardStack->getCardCount();
+        for (uint32_t i = 0; i < count; ++i) {
+            if (lv_obj_get_child(container, i) == instance.lvglCard) {
+                cardStack->goToCard((uint8_t)i);
+                break;
+            }
+        }
+    });
 }
 
 void CardController::handleCardTitleUpdated(const Event& event) {

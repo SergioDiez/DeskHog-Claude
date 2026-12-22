@@ -87,6 +87,10 @@ public:
     // Handle WiFi credential events
     void handleWiFiCredentialEvent(const Event& event);
 
+    // Radio off before light/deep sleep, and back on after resume (EventQueue task)
+    void suspendRadio();
+    void resumeRadio();
+
     // New methods for network scanning
     void scanNetworks(); // Initiates a WiFi scan
     std::vector<NetworkInfo> getScannedNetworks() const; // Gets the results of the last scan
@@ -130,6 +134,9 @@ private:
     
     // Flag to indicate we are connecting after portal submission
     bool _attemptingNewConnectionAfterPortal = false;
+
+    // True while PowerManager has the system suspended: suppresses AP fallback
+    volatile bool _suspended = false;
     
     // WiFi event handlers
     static void onWiFiEvent(WiFiEvent_t event);

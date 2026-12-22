@@ -19,6 +19,7 @@
 #include "config/CardConfig.h"
 #include "UICallback.h"
 #include "ui/QuestionCard.h"
+#include "ui/AgentsCard.h"
 
 /**
  * @class CardController
@@ -226,4 +227,11 @@ private:
      * @param newConfigs New card configuration from storage
      */
     void reconcileCards(const std::vector<CardConfig>& newConfigs);
-}; 
+
+    /**
+     * @brief Forward an AGENTS_STATE_UPDATED payload to the agents card (if
+     * one is configured) on the LVGL task, and bring that card to the front
+     * when an agent starts waiting for the user.
+     */
+    void handleAgentsState(const Event& event);
+};

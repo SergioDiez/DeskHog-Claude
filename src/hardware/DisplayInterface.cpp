@@ -1,4 +1,9 @@
 #include "DisplayInterface.h"
+#include <esp_heap_caps.h>
+
+// ST7789 is specified up to ~62.5 MHz write clock. 40 MHz is an exact divider of the
+// 80 MHz APB clock (the library default of 32 MHz actually rounds down to 26.7 MHz).
+static constexpr uint32_t TFT_SPI_FREQ_HZ = 40000000;
 
 // A pointer to the instance for use in static callbacks
 static DisplayInterface* instance = nullptr;
@@ -21,7 +26,6 @@ DisplayInterface::DisplayInterface(
     _tft(nullptr),
     _display(nullptr),
     _buf1(nullptr),
-    _buf2(nullptr),
     _lvgl_mutex(nullptr) {
     
     // Store instance for static callbacks
@@ -34,19 +38,21 @@ DisplayInterface::DisplayInterface(
         return;
     }
     
-    // Allocate display buffers using C++ new operator instead of malloc
-    try {
-        _buf1 = new lv_color_t[_screen_width * _buffer_rows];
-        _buf2 = new lv_color_t[_screen_width * _buffer_rows];
-    } catch (std::bad_alloc&) {
-        Serial.println("Failed to allocate display buffers");
-        // Clean up already allocated resources
+    // One partial RGB565 draw buffer. Flushing is blocking, so a second buffer buys nothing.
+    // Prefer internal SRAM: LVGL software rendering into PSRAM is several times slower.
+    const size_t bufBytes = (size_t)_screen_width * _buffer_rows * 2;
+    _buf1 = (uint8_t*)heap_caps_malloc(bufBytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (_buf1) {
+        Serial.printf("LVGL draw buffer: %u bytes in internal RAM (%u rows)\n",
+                      (unsigned)bufBytes, (unsigned)_buffer_rows);
+    } else {
+        _buf1 = (uint8_t*)heap_caps_malloc(bufBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        Serial.println("LVGL draw buffer: internal RAM full, falling back to PSRAM");
+    }
+    if (!_buf1) {
+        Serial.println("Failed to allocate display buffer");
         delete _tft;
         _tft = nullptr;
-        if (_buf1) {
-            delete[] _buf1;
-            _buf1 = nullptr;
-        }
         return;
     }
     
@@ -57,17 +63,15 @@ DisplayInterface::DisplayInterface(
         // Clean up already allocated resources
         delete _tft;
         _tft = nullptr;
-        delete[] _buf1;
+        heap_caps_free(_buf1);
         _buf1 = nullptr;
-        delete[] _buf2;
-        _buf2 = nullptr;
         return;
     }
 }
 
 void DisplayInterface::begin() {
     // Check if initialization failed
-    if (!_tft || !_buf1 || !_buf2 || !_lvgl_mutex) {
+    if (!_tft || !_buf1 || !_lvgl_mutex) {
         Serial.println("Cannot initialize display: resources not allocated");
         return;
     }
@@ -78,6 +82,7 @@ void DisplayInterface::begin() {
     // Initialize display
     _tft->init(_screen_height, _screen_width);
     _tft->setRotation(1);
+    _tft->setSPISpeed(TFT_SPI_FREQ_HZ);
     
     // Configure backlight with PWM for brightness control
     pinMode(_backlight_pin, OUTPUT);
@@ -87,7 +92,7 @@ void DisplayInterface::begin() {
     ledcAttach(_backlight_pin, 5000, 8);
     
     // Set brightness to 80% (204 out of 255)
-    ledcWrite(_backlight_pin, 204);
+    ledcWrite(_backlight_pin, _brightness);
     Serial.println("Display backlight set to 80% brightness");
     
     _tft->fillScreen(ST77XX_BLACK);
@@ -106,10 +111,10 @@ void DisplayInterface::begin() {
     
     // Set the buffer correctly
     lv_display_set_buffers(
-        _display, 
-        _buf1, 
-        _buf2, 
-        _screen_width * _buffer_rows * sizeof(lv_color_t),
+        _display,
+        _buf1,
+        nullptr,
+        (uint32_t)_screen_width * _buffer_rows * 2,  // RGB565: 2 bytes per pixel
         LV_DISPLAY_RENDER_MODE_PARTIAL
     );
     
@@ -176,13 +181,8 @@ DisplayInterface::~DisplayInterface() {
         _lvgl_mutex = nullptr;
     }
     
-    if (_buf2) {
-        delete[] _buf2;  // Using delete[] for array allocations
-        _buf2 = nullptr;
-    }
-    
     if (_buf1) {
-        delete[] _buf1;  // Using delete[] for array allocations
+        heap_caps_free(_buf1);
         _buf1 = nullptr;
     }
     
@@ -199,5 +199,23 @@ DisplayInterface::~DisplayInterface() {
 
 void DisplayInterface::setBrightness(uint8_t brightness) {
     // Update the PWM duty cycle on the backlight pin
+    _brightness = brightness;
     ledcWrite(_backlight_pin, brightness);
+}
+
+void DisplayInterface::sleep() {
+    ledcWrite(_backlight_pin, 0);
+    if (_tft && takeMutex()) {
+        _tft->enableSleep(true);   // SLPIN: panel keeps GRAM, draws ~10 uA
+        giveMutex();
+    }
+}
+
+void DisplayInterface::wake() {
+    if (_tft && takeMutex()) {
+        _tft->enableSleep(false);  // SLPOUT
+        giveMutex();
+    }
+    vTaskDelay(pdMS_TO_TICKS(120)); // ST7789 needs 120 ms after SLPOUT
+    ledcWrite(_backlight_pin, _brightness);
 }

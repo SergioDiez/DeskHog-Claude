@@ -49,6 +49,16 @@ CaptivePortal::CaptivePortal(ConfigManager& configManager, WiFiInterface& wifiIn
       _last_action_was_success(false),
       _last_action_message(""),
       _action_queue() { // Initialize the action queue vector (assuming _action_queue is a member declared in CaptivePortal.h)
+    _jumpMutex = xSemaphoreCreateMutex();
+    // AGENT_JUMP_REQUESTED comes from the agents card (LVGL task) via the
+    // event task; the bridge collects it in its next /api/agents/state call.
+    _eventQueue.subscribe([this](const Event& event) {
+        if (event.type != EventType::AGENT_JUMP_REQUESTED) return;
+        if (_jumpMutex && xSemaphoreTake(_jumpMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            _pendingJump = event.insightId;
+            xSemaphoreGive(_jumpMutex);
+        }
+    });
 }
 
 void CaptivePortal::begin() {
@@ -91,7 +101,7 @@ void CaptivePortal::begin() {
     // Card management actions
     _server.on("/api/cards/definitions", HTTP_GET, std::bind(&CaptivePortal::handleGetCardDefinitions, this, std::placeholders::_1));
     _server.on("/api/cards/configured", HTTP_GET, std::bind(&CaptivePortal::handleGetConfiguredCards, this, std::placeholders::_1));
-    _server.on("/api/cards/configured", HTTP_POST, 
+    _server.on("/api/cards/configured", HTTP_POST,
               std::bind(&CaptivePortal::handleSaveConfiguredCards, this, std::placeholders::_1),
               NULL,
               [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total){
@@ -100,6 +110,32 @@ void CaptivePortal::begin() {
                   if(request->_tempObject != NULL){
                       memcpy(request->_tempObject, data, len);
                       ((char*)request->_tempObject)[len] = 0;
+                  }
+              });
+
+    // Rex bridge: posts the Claude sessions list, gets pending jumps back
+    _server.on("/api/agents/state", HTTP_OPTIONS,
+              std::bind(&CaptivePortal::handleCorsPreflight, this, std::placeholders::_1));
+    _server.on("/api/agents/state", HTTP_POST,
+              std::bind(&CaptivePortal::handleAgentsState, this, std::placeholders::_1),
+              NULL,
+              [](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total){
+                  // Accumulate body across chunks (max ~2KB; bigger payloads are dropped)
+                  if (index == 0) {
+                      if (request->_tempObject) {
+                          free(request->_tempObject);
+                          request->_tempObject = nullptr;
+                      }
+                      if (total > 2048) {
+                          return; // refuse to allocate for oversized payloads
+                      }
+                      request->_tempObject = malloc(total + 1);
+                      if (request->_tempObject) {
+                          ((char*)request->_tempObject)[total] = 0;
+                      }
+                  }
+                  if (request->_tempObject) {
+                      memcpy((char*)request->_tempObject + index, data, len);
                   }
               });
 
@@ -767,10 +803,56 @@ void CaptivePortal::handleSaveConfiguredCards(AsyncWebServerRequest *request) {
     DynamicJsonDocument responseDoc(256);
     responseDoc["success"] = success;
     responseDoc["message"] = message;
-    
+
     String responseJson;
     serializeJson(responseDoc, responseJson);
     AsyncWebServerResponse *response = request->beginResponse(200, "application/json", responseJson);
     response->addHeader("Access-Control-Allow-Origin", "*");
     request->send(response);
+}
+
+void CaptivePortal::handleAgentsState(AsyncWebServerRequest *request) {
+    String body;
+    if (request->_tempObject != nullptr) {
+        body = String((char*)request->_tempObject);
+        free(request->_tempObject);
+        request->_tempObject = nullptr;
+    }
+
+    auto send = [&](int code, const String& json) {
+        AsyncWebServerResponse* r = request->beginResponse(code, "application/json", json);
+        r->addHeader("Access-Control-Allow-Origin", "*");
+        request->send(r);
+    };
+
+    // Light validation only: the card parses the payload on the LVGL task.
+    StaticJsonDocument<64> filter;
+    filter["agents"] = true;
+    DynamicJsonDocument doc(3072);
+    if (body.isEmpty() ||
+        deserializeJson(doc, body, DeserializationOption::Filter(filter)) ||
+        !doc["agents"].is<JsonArray>()) {
+        send(400, "{\"ok\":false,\"error\":\"expected {\\\"agents\\\":[...]}\"}");
+        return;
+    }
+
+    if (!_eventQueue.publishEvent(EventType::AGENTS_STATE_UPDATED, "", body)) {
+        send(503, "{\"ok\":false,\"error\":\"event queue full\"}");
+        return;
+    }
+
+    // Hand over a pending jump, if the user pressed ● since the last post.
+    String jump;
+    if (_jumpMutex && xSemaphoreTake(_jumpMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+        jump = _pendingJump;
+        _pendingJump = "";
+        xSemaphoreGive(_jumpMutex);
+    }
+
+    DynamicJsonDocument out(192);
+    out["ok"] = true;
+    if (!jump.isEmpty()) out["jump"] = jump;
+    String json;
+    serializeJson(out, json);
+    send(200, json);
 }

@@ -101,7 +101,7 @@
  *====================*/
 
 /** Default display refresh, input device read and animation step period. */
-#define LV_DEF_REFR_PERIOD  60      /**< [ms] - Migrated from old config (was 60) */
+#define LV_DEF_REFR_PERIOD  33      /**< [ms] - Migrated from old config (was 60) */
 
 /* Note: LV_INDEV_DEF_READ_PERIOD from v9.0.0 is not present. Input handling might be configured differently. */
 /* Note: LV_TICK_CUSTOM from v9.0.0 is not present. Tick source usually handled in platform integration. */
